@@ -10,9 +10,6 @@
   Wert wird sofort neu eingereiht. Die Warteschlange ordnet nach Frist statt nach Intervall (kein Verhungern langer
   Takte auf überlastetem Bus).
 - **ebusd `continue`** ist kein ungültiger Wert mehr: kein Wert, kein Fehlereintrag, später erneut (`erneut_lesen`).
-- **Brennerzähler, eine Skala**: `I42-Brennerstarts` (×1000) und `I43-Betriebsstunden-h` (×100 h) sind die Werte.
-  Die WCM-kompatiblen `I42-Schaltspielzahl-Brenner`/`I43-Betriebsstunden-Brenner` (Low-Byte ×1000, für i43 falsch)
-  werden neu nur noch abgeschaltet angelegt; bestehende Entitäten bleiben unverändert.
 - Neue Variable `HAENGEND_ANTEIL`.
 
 Rückweg: Image `sha-d377209` (0.1.0).

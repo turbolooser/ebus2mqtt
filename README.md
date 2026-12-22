@@ -148,11 +148,7 @@ Test prüft, dass beide gleich sind).
 | Kessel-Broadcast | `f1 fe 50 0a` (alle 30 s) | Brennerphase, Flamme, Gasventil, Pumpe, Anforderung |
 
 Das Prüfbyte der Register ist ein CRC-8 mit Polynom 0x5C über die Adressbytes (siehe aghulas unter Dank).
-Brennerzähler: Schaltspiele i42 ×1000, Betriebsstunden i43 ×100 h, Zeit seit Wartung i45 ×10 h. Die Entitäten dazu
-sind `I42-Brennerstarts` und `I43-Betriebsstunden-h` (i43 ×100 an einer WTC-25-A gegen die Brennerlaufzeit
-bestätigt; i42 ×1000 laut Anleitung S. 53). `I42-Schaltspiele-roh`/`I43-Betriebsstunden-roh` sind die Rohwerte.
-`I42-Schaltspielzahl-Brenner`/`I43-Betriebsstunden-Brenner` rechnen wie das WCM-COM (nur Low-Byte ×1000, für i43
-also falsch) und sind nur noch für bestehende Installationen da: neu angelegt sind sie abgeschaltet.
+Brennerzähler: Schaltspiele i42 ×1000, Betriebsstunden i43 ×100 h, Zeit seit Wartung i45 ×10 h.
 
 <a id="de-abfrage"></a>
 ## Abfrageplan und Buslast
@@ -420,11 +416,7 @@ a test checks that both are in sync).
 | boiler broadcast | `f1 fe 50 0a` (every 30 s) | burner phase, flame, gas valve, pump, demand |
 
 The register check byte is CRC-8 with polynomial 0x5C over the address bytes (see aghulas under Credits).
-Burner counters: starts i42 ×1000, operating hours i43 ×100 h, time since service i45 ×10 h. Use the entities
-`I42-Brennerstarts` and `I43-Betriebsstunden-h` (i43 ×100 confirmed on a WTC-25-A against burner run time; i42
-×1000 per manual p. 53). `I42-Schaltspiele-roh`/`I43-Betriebsstunden-roh` carry the raw values.
-`I42-Schaltspielzahl-Brenner`/`I43-Betriebsstunden-Brenner` compute like the WCM-COM (low byte ×1000 only, wrong for
-i43) and remain for existing installations only: newly created they are disabled.
+Burner counters: starts i42 ×1000, operating hours i43 ×100 h, time since service i45 ×10 h.
 
 <a id="en-poll"></a>
 ## Poll plan and bus load

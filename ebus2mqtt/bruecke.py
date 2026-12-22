@@ -68,8 +68,6 @@ def discovery(prefix, readings=None, verfuegbar_topic=None, auslassen=()):
                 c.pop(k, None)
             else:
                 c[k] = v
-        if n in K.AUS_VORGABE:
-            c["enabled_by_default"] = False
         if n in auslassen:
             c.update(availability_topic=f"{prefix}/status", payload_available="query OK",
                      payload_not_available="offline")

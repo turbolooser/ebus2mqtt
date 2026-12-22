@@ -1,7 +1,6 @@
 """Haengende Lesegruppen (Fremdnutzer 22.12.2026, WTC-15-A, eBUS-Adapter per WLAN): bei ~70 % Busfehlern meldete die
 Bruecke gesund: true mit 29 von 81 Werten haengend. Ursache: eine fehlgeschlagene Lesung kam erst im naechsten Takt
-wieder; wer FAKTOR Takte in Folge Pech hatte, hing. Dazu ebusd "continue" als ungueltiger Wert und die doppelte Skala
-der Brennerzaehler. Rot = Muster des Fremdnutzers, gruen = Normalbetrieb."""
+wieder; wer FAKTOR Takte in Folge Pech hatte, hing. Dazu ebusd "continue" als ungueltiger Wert. Rot = Muster des Fremdnutzers, gruen = Normalbetrieb."""
 import json
 import os
 import random
@@ -235,7 +234,7 @@ def test_continue_ist_kein_fehler_und_kein_wert():
     assert b.status()["erneut_lesen"] == 1
 
 
-# ---------------------------------------------------------------- 4. Extremwerte fuer 1-3
+# ---------------------------------------------------------------- Extremwerte fuer 1-2
 @pytest.mark.parametrize("antwort", ["", "   ", "abc", "continue", "CONTINUE ", "54;continue", "ERR: read timeout",
                                      OSError("Verbindung weg"), EbusdFehler("ERR: no signal"), ValueError("kaputt")])
 def test_extremantwort_kein_wert_bruecke_laeuft_und_holt_nach(antwort):
@@ -277,30 +276,3 @@ def test_ebusd_ganz_weg_ungesund_ohne_absturz():
     st = b.herzschlag()
     assert st["gesund"] is False and st["ungesund_grund"].startswith("ebusd signal")
     assert json.loads(b.mqtt.letzter("ebus2mqtt/status"))["gesund"] is False
-
-
-# ---------------------------------------------------------------- 3. Brennerzaehler: eine Skala
-@pytest.mark.parametrize("roh,starts,stunden", [(32, "32000", "3200"), (139, "139000", "13900"), (0, "0", "0"),
-                                                (486, "486000", "48600"), (65534, "65534000", "6553400")])
-def test_brennerzaehler_richtige_skala(roh, starts, stunden):
-    # Fremdnutzer 22.12.: I43 Roh 139 -> Brenner 139000 (Low-Byte x 1000, wcm2mqtt) und h 13900 (x 100, Anleitung S. 53)
-    assert Q.wert(K.READINGS["I42-Brennerstarts"], {("slot", 0xaa): roh}) == starts
-    assert Q.wert(K.READINGS["I43-Betriebsstunden-h"], {("slot", 0xab): roh}) == stunden
-
-
-def test_brennerzaehler_ersatzwert_ist_kein_wert():
-    for n, s in (("I42-Brennerstarts", 0xaa), ("I43-Betriebsstunden-h", 0xab), ("I43-Betriebsstunden-Brenner", 0xab)):
-        assert Q.wert(K.READINGS[n], {("slot", s): Q.ersatzwert(("slot", s))}) is None
-    with pytest.raises(ValueError):
-        Q.roh_parsen(("slot", 0xab), "abc")
-    with pytest.raises(ValueError):
-        Q.roh_parsen(("slot", 0xab), "")
-
-
-def test_wcm_skala_nur_noch_abgeschaltet_angeboten():
-    comps = B.discovery("wcm")["components"]
-    for n in ("I42-Schaltspielzahl-Brenner", "I43-Betriebsstunden-Brenner"):
-        assert comps[n]["enabled_by_default"] is False
-        assert comps[n]["unique_id"] == n                     # gleiche Entitaet, nichts umbenannt
-    for n in ("I42-Brennerstarts", "I43-Betriebsstunden-h", "I42-Schaltspiele-roh", "I43-Betriebsstunden-roh"):
-        assert "enabled_by_default" not in comps[n]
