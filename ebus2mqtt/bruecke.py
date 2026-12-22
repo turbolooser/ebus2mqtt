@@ -32,6 +32,12 @@ LOG = logging.getLogger("ebus2mqtt")
 FIND_BC = re.compile(r"daten=([0-9a-f ]+?)\s*\[.*lastup=([0-9-]+ [0-9:]+)")
 BC_ABFRAGE_S = 10
 FAKTOR = 3
+# Fehlgeschlagene Lesung (Busfehler, ebusd weg, "continue", unlesbare Antwort): nicht erst im naechsten Takt, sondern
+# nach WIEDER_S erneut, je weiterem Fehlschlag doppelt so spaet, hoechstens ein Takt. Ohne das haengt bei vielen
+# Busfehlern jeder Wert, der FAKTOR Takte in Folge Pech hat (Fremdnutzer 22.12.2026: 29 von 81 bei ~70 % Fehlern).
+WIEDER_S = 15
+# ebusd antwortet "continue", wenn eine Abfrage noch nicht abgeschlossen ist: kein Wert und kein Fehler, spaeter neu
+WEITER = "continue"
 DATEN = os.path.join(os.path.dirname(__file__), "daten")
 GERAET = {"identifiers": ["wcm"], "manufacturer": "Weishaupt", "name": "WCM-COM"}
 
@@ -98,12 +104,14 @@ class Bruecke:
     def __init__(self, befehl, mqtt, prefix="wcm", status_topic="ebus2mqtt/status", disc_prefix="homeassistant",
                  roh=True, kuma_url="", herzdatei="/tmp/ebus2mqtt.herz", schreiber=None, uhr=time.time,
                  verfuegbar_topic=None, auslassen=(), ungesund_ende_s=600, lesen_pro_runde=None,
-                 set_versuche=4, schlaf=None):
+                 set_versuche=4, schlaf=None, haengend_anteil=0.2):
         self.befehl, self.mqtt, self.prefix = befehl, mqtt, prefix
         # Docker startet einen unhealthy Container nicht neu: nach so langer Ungesundheit beendet sich die
         # Bruecke selbst (exit 1), restart: unless-stopped startet sie frisch. 0 = nie beenden.
         self.ungesund_ende_s = ungesund_ende_s
         self.ungesund_seit = None
+        # gesund nur, solange hoechstens dieser Anteil der schon einmal gelesenen Werte haengt (aelter FAKTOR x iv)
+        self.haengend_anteil = haengend_anteil
         # Lesen ohne Bursts: faellige Schluessel in eine Warteschlange (kurzer Takt zuerst), je runde() hoechstens
         # lesen_pro_runde davon (None = alle). Sets laufen einzeln (set_lock) und wiederholen Bus-/Verbindungsfehler.
         self.lesen_pro_runde, self.set_versuche = lesen_pro_runde, set_versuche
@@ -128,6 +136,8 @@ class Bruecke:
         self.faellig = {}      # takt -> naechster Zeitpunkt
         self.fehler = {}       # Fehlertext -> Anzahl
         self.lesungen = 0
+        self.erneut = 0        # Antworten "continue": spaeter erneut gelesen, kein Fehler
+        self._wieder = {}      # schluessel -> (faellig_ts, wartezeit_s) nach Fehlschlag
         self.dauern = []       # letzte Lesedauern (s)
         self.letztes_ok = 0.0
         self.info = {}
@@ -135,6 +145,10 @@ class Bruecke:
         self.lock = threading.Lock()
         self.komps = discovery(prefix, verfuegbar_topic=self.verfuegbar_topic, auslassen=self.auslassen)["components"]
         self._takte = self._takte_bauen()
+        self._takt_s = {}      # schluessel -> kuerzestes Intervall (Obergrenze der Wartezeit nach Fehlschlag)
+        for takt, liste in self._takte.items():
+            for s in liste:
+                self._takt_s[s] = min(self._takt_s.get(s, K.TAKT[takt]), K.TAKT[takt])
         self._roh_kand = set(Q.roh_kandidaten())
         self._bc_lastup = None
 
@@ -234,25 +248,44 @@ class Bruecke:
             text, dauer = self.befehl.lesen(circ, name, feld)
         except EbusdFehler as e:
             self._fehler(str(e))
-            return False
+            return self._spaeter(sch)
         except OSError as e:
             self._fehler(f"ebusd nicht erreichbar: {e}")
-            return False
+            return self._spaeter(sch)
         except Exception as e:  # noqa: BLE001 - unerwartete Antwort des Clients: nur dieser Read faellt aus
             self._fehler(f"lesen {name}: {e!r}")
-            return False
+            return self._spaeter(sch)
+        if str(text).strip().lower() == WEITER:
+            # ebusd (22.12.2026 beim Fremdnutzer, slot a1): Abfrage nicht abgeschlossen -> kein Wert, kein Fehler
+            self.erneut += 1
+            return self._spaeter(sch)
         try:
             roh = Q.roh_parsen(sch, text)
         except ValueError:
             # passt nicht zum Datentyp (leer, Text, Ueberlauf, Felder): nur dieses Reading bleibt stehen, die Bruecke
             # laeuft weiter (27.11.2026: int('-') liess sie im Kreis neu starten; "-" selbst ist der Ersatzwert)
             self._fehler(f"ungueltiger Wert {Q.roh_name(sch)}: {text[:20]!r}")
-            return False
+            return self._spaeter(sch)
+        self._wieder.pop(sch, None)
         self.lesungen += 1
         self.dauern = (self.dauern + [dauer])[-200:]
         self.letztes_ok = self.uhr()
         self.roh_setzen(sch, roh, self.uhr())
         return True
+
+    def _spaeter(self, sch):
+        """Fehlgeschlagene Lesung vormerken: nach WIEDER_S, dann doppelt so lange, hoechstens ein Takt. -> False."""
+        if sch in self._takt_s:
+            _, warte = self._wieder.get(sch, (0, WIEDER_S / 2))
+            warte = min(warte * 2, self._takt_s[sch])
+            self._wieder[sch] = (self.uhr() + warte, warte)
+        return False
+
+    def _einreihen(self, sch, frist):
+        if sch not in self._in_schlange:
+            self._in_schlange.add(sch)
+            self._nr += 1
+            heapq.heappush(self._schlange, (frist, self._nr, sch))
 
     def eeprom(self):
         """Fachmann1..5 auffrischen; ebusd publiziert sie selbst (ebusd/wtc/FachmannN fuer das HA-Package)."""
@@ -293,11 +326,14 @@ class Bruecke:
             if self.faellig.get(takt, 0) > jetzt:
                 continue
             self.faellig[takt] = jetzt + K.TAKT[takt]
+            # Reihenfolge nach Frist (faellig + Intervall): Live-Werte kommen zuerst, ein langer Takt wartet aber
+            # hoechstens bis zu seiner Frist. Rang = Intervall (bis 0.1.0) liess auf einem ueberlasteten Bus die
+            # 600-s-Werte verhungern (tests/test_haengen.py).
             for sch in liste:
-                if sch not in self._in_schlange:
-                    self._in_schlange.add(sch)
-                    self._nr += 1
-                    heapq.heappush(self._schlange, (K.TAKT[takt], self._nr, sch))
+                self._einreihen(sch, jetzt + K.TAKT[takt])
+        for sch, (wann, _) in list(self._wieder.items()):
+            if wann <= jetzt:
+                self._einreihen(sch, wann)
         n = len(self._schlange) if self.lesen_pro_runde is None else self.lesen_pro_runde
         for _ in range(min(n, len(self._schlange))):
             sch = heapq.heappop(self._schlange)[2]
@@ -327,23 +363,47 @@ class Bruecke:
             # noch nie gelesen: dieselbe Frist ab Start (gedrosseltes Lesen braucht nach dem Start etwas)
             ok = jetzt - self.frisch.get(n, self.start) <= FAKTOR * self.iv(r)
             if self.verfuegbar.get(n) != ok:
+                if not ok:
+                    # haengt: sofort neu anlaufen lassen statt erst im naechsten Takt
+                    for s in Q.schluessel(r["quelle"]):
+                        if s in self._takt_s:
+                            self._einreihen(s, jetzt)
                 self.verfuegbar[n] = ok
                 self.mqtt.publish(f"{self.prefix}/{n}/available", "online" if ok else "offline", retain=True)
 
+    def _haengend(self):
+        return sorted(r["name"] for r in self.aktiv if not self.verfuegbar.get(r["name"], True))
+
+    def ungesund_grund(self):
+        """'' = gesund, sonst der Grund. Haengend zaehlt nur, was seit dem Start schon einmal frisch war: ein Wert,
+        den diese Therme nie liefert, macht die Bruecke nicht krank (sonst Neustart-Schleife)."""
+        if self.info.get("signal") != "acquired":
+            return f"ebusd signal {self.info.get('signal')}"
+        if self.uhr() - self.letztes_ok >= 120:
+            return "seit 120 s keine Lesung"
+        gelesen = [r["name"] for r in self.aktiv if r["name"] in self.frisch]
+        if gelesen and self.haengend_anteil is not None:
+            alt = [n for n in self._haengend() if n in self.frisch]
+            if len(alt) > self.haengend_anteil * len(gelesen):
+                return f"{len(alt)} von {len(gelesen)} Werten haengen (mehr als {self.haengend_anteil:.0%})"
+        return ""
+
     def gesund(self):
-        return self.info.get("signal") == "acquired" and self.uhr() - self.letztes_ok < 120
+        return not self.ungesund_grund()
 
     def status(self):
         jetzt = self.uhr()
         alter = {n: round(jetzt - t) for n, t in self.frisch.items()}
-        haengend = sorted(r["name"] for r in self.aktiv if not self.verfuegbar.get(r["name"]))
+        haengend = self._haengend()
+        grund = self.ungesund_grund()
         d = sorted(self.dauern)
         arb = sum(v for k, v in self.fehler.items() if "arbitration" in k.lower())
         return {
             "ts": int(jetzt), "version": __version__, "laufzeit_s": int(jetzt - self.start),
-            "gesund": self.gesund(), "ebusd": {k: self.info.get(k) for k in ("signal", "reconnects", "masters",
+            "gesund": not grund, "ungesund_grund": grund, "ebusd": {k: self.info.get(k) for k in ("signal", "reconnects", "masters",
                                                                               "device", "version")},
-            "lesungen": self.lesungen, "fehler": dict(self.fehler), "arbitrierung_verloren": arb,
+            "lesungen": self.lesungen, "erneut_lesen": self.erneut, "warten_auf_wiederholung": len(self._wieder),
+            "fehler": dict(self.fehler), "arbitrierung_verloren": arb,
             "lesedauer_ms": {"median": round(d[len(d) // 2] * 1000) if d else None,
                              "p95": round(d[int(len(d) * 0.95)] * 1000) if d else None},
             "frisch": len(self.aktiv) - len(haengend), "gesamt": len(self.aktiv), "haengend": haengend,
