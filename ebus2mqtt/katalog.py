@@ -307,6 +307,12 @@ with open(_os.path.join(_os.path.dirname(__file__), "daten", "doku.json"), encod
 # Einheiten-Korrekturen der Discovery gegenueber wcm2mqtt, belegt mit der Weishaupt-Anleitung 83247501.
 # Nur Entitaeten ohne Langzeitstatistik in HA (number, oder sensor ohne state_class), also kein Bruch.
 # None = Schluessel entfernen.
+# Nur noch zur Kompatibilitaet mit wcm2mqtt: Low-Byte x 1000 ist fuer i 43 die falsche Skala (Anleitung S. 53 "h x 100",
+# an der WTC-25-A gegen die Minutenreihe bestaetigt: je Schritt 100,7-105,5 h) und fuer beide Zaehler ab Rohwert 256
+# falsch. Neue Installationen bekommen sie abgeschaltet (enabled_by_default false); bestehende HA-Entitaeten behalten
+# ihren Zustand (HA wertet enabled_by_default nur beim ersten Anlegen). Richtig: I42-Brennerstarts, I43-Betriebsstunden-h.
+AUS_VORGABE = ("I42-Schaltspielzahl-Brenner", "I43-Betriebsstunden-Brenner")
+
 DISCOVERY_KORREKTUR = {
     # S. 55 P 22 "Heizkennlinien-Steilheit 2.5 … 40" ohne Einheit, S. 60 "Steilheit" dimensionslos
     "117-Steilheit": {"unit_of_measurement": None, "device_class": None},

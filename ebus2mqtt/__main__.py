@@ -58,6 +58,19 @@ class PahoMqtt:
         self.c.publish(topic, payload, qos=1, retain=retain)
 
 
+def anteil(text, vorgabe=0.2):
+    """HAENGEND_ANTEIL: Zahl 0..1; leer, Text oder ausserhalb -> Vorgabe mit Warnung (Start scheitert nie daran)."""
+    try:
+        v = float(text)
+    except (TypeError, ValueError):
+        v = None
+    if v is None or not 0 <= v <= 1:
+        if text not in ("", None):
+            logging.warning("HAENGEND_ANTEIL %r ungueltig, nehme %s", text, vorgabe)
+        return vorgabe
+    return v
+
+
 def main():
     logging.basicConfig(level=env("LOG_LEVEL", "INFO"), format="%(asctime)s %(levelname)s %(message)s")
     prefix = env("MQTT_PREFIX", "wcm")
@@ -80,6 +93,7 @@ def main():
                 schreiber=ebusd_schreiber(befehl) if env("SET_AKTIV", "1") == "1" else None,
                 verfuegbar_topic=verfuegbar, auslassen=auslassen,
                 ungesund_ende_s=int(env("UNGESUND_ENDE_S", "600")),
+                haengend_anteil=anteil(env("HAENGEND_ANTEIL")),
                 lesen_pro_runde=int(env("LESEN_PRO_S", "2")) or None)
     halter["b"] = b
     abos = [f"{prefix}/{n}/value" for n in auslassen]   # nur zur Anzeige im Web-Frontend

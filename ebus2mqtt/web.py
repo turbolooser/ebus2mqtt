@@ -62,7 +62,7 @@ def werte(bruecke):
 
 def api(bruecke):
     st = bruecke.status()
-    return {"ts": st["ts"], "version": __version__, "gesund": st["gesund"], "ebusd": st["ebusd"],
+    return {"ts": st["ts"], "version": __version__, "gesund": st["gesund"], "ungesund_grund": st.get("ungesund_grund", ""), "ebusd": st["ebusd"],
             "lesungen": st["lesungen"], "fehler": st["fehler"], "arbitrierung_verloren": st["arbitrierung_verloren"],
             "lesedauer_ms": st["lesedauer_ms"], "werte": werte(bruecke)}
 

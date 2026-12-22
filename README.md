@@ -118,6 +118,7 @@ Abnahme nach dem Start: Web-Seite zeigt alle Werte frisch, `ebus2mqtt/status` me
 | `WEB_PORT` | `8097` | Web-Seite; leer = aus |
 | `KUMA_PUSH_URL` | – | Push-URL eines Uptime-Kuma-Monitors (enthält das Token: Geheimnis) |
 | `UNGESUND_ENDE_S` | `600` | nach so vielen Sekunden ununterbrochener Ungesundheit beenden (Exit 1); `0` = nie |
+| `HAENGEND_ANTEIL` | `0.2` | ungesund, wenn mehr als dieser Anteil der schon gelesenen Werte hängt (älter 3 × `iv`) |
 | `HERZ_S` | `30` | Takt von Status, Verfügbarkeit, Healthcheck-Datei und Kuma-Push |
 | `LOG_LEVEL` | `INFO` | Python-Logging |
 
@@ -147,7 +148,11 @@ Test prüft, dass beide gleich sind).
 | Kessel-Broadcast | `f1 fe 50 0a` (alle 30 s) | Brennerphase, Flamme, Gasventil, Pumpe, Anforderung |
 
 Das Prüfbyte der Register ist ein CRC-8 mit Polynom 0x5C über die Adressbytes (siehe aghulas unter Dank).
-Brennerzähler: Schaltspiele i42 ×1000, Betriebsstunden i43 ×100 h, Zeit seit Wartung i45 ×10 h.
+Brennerzähler: Schaltspiele i42 ×1000, Betriebsstunden i43 ×100 h, Zeit seit Wartung i45 ×10 h. Die Entitäten dazu
+sind `I42-Brennerstarts` und `I43-Betriebsstunden-h` (i43 ×100 an einer WTC-25-A gegen die Brennerlaufzeit
+bestätigt; i42 ×1000 laut Anleitung S. 53). `I42-Schaltspiele-roh`/`I43-Betriebsstunden-roh` sind die Rohwerte.
+`I42-Schaltspielzahl-Brenner`/`I43-Betriebsstunden-Brenner` rechnen wie das WCM-COM (nur Low-Byte ×1000, für i43
+also falsch) und sind nur noch für bestehende Installationen da: neu angelegt sind sie abgeschaltet.
 
 <a id="de-abfrage"></a>
 ## Abfrageplan und Buslast
@@ -161,8 +166,10 @@ Brennerzähler: Schaltspiele i42 ×1000, Betriebsstunden i43 ×100 h, Zeit seit 
 | `display`, EEPROM | 900 s | übrige Fachmann-Parameter |
 | `kandidat` | 900 s | Rohwerte noch unbelegter Slots (nur Forschung, keine Entität) |
 
-Fällige Werte kommen in eine Warteschlange (kürzester Takt zuerst) und werden mit höchstens `LESEN_PRO_S` pro
-Sekunde gelesen: keine Bursts, Live-Werte haben Vorrang. Alle Home-Assistant-Werte kommen öfter als ihr
+Fällige Werte kommen in eine Warteschlange (nach Frist = fällig + Intervall, Live-Werte also zuerst, ohne dass
+lange Takte verhungern) und werden mit höchstens `LESEN_PRO_S` pro Sekunde gelesen: keine Bursts. Scheitert eine
+Lesung (Busfehler, ebusd weg, Antwort `continue`, unlesbarer Wert), kommt sie nach 15 s erneut, bei weiterem
+Scheitern doppelt so spät, höchstens nach einem Takt. Alle Home-Assistant-Werte kommen öfter als ihr
 `expire_after` (1200 s). Mit diesen Takten sind es rund 1170 Bus-Lesungen pro Stunde. Jeder eigene Set liest den
 Wert sofort zurück; Einstellwerte müssen darum nicht oft abgefragt werden. Die Buslast zeigt `ebusctl info`
 (`symbol rate`, Symbole pro Sekunde; der Bus schafft etwa 240 bei 2400 Baud).
@@ -211,13 +218,15 @@ aktualisiert. `/api/werte`: JSON. `/status`: 200 (gesund) bzw. 503. Nur GET, kei
 <a id="de-gesundheit"></a>
 ## Gesundheit und Überwachung
 
-Die Brücke ist **gesund**, solange ebusd `signal: acquired` meldet und in den letzten 120 s eine Lesung gelang.
+Die Brücke ist **gesund**, solange ebusd `signal: acquired` meldet, in den letzten 120 s eine Lesung gelang und
+höchstens `HAENGEND_ANTEIL` (20 %) der seit dem Start schon gelesenen Werte hängt (älter als 3 × `iv`). Ein Wert,
+den die Therme nie liefert, zählt nicht. Hängt ein Wert, wird er sofort neu gelesen. Den Grund nennt `ungesund_grund`.
 Sichtbar an vier Stellen:
 
 1. **Docker-Healthcheck**: Brücke über die Herzschlag-Datei, ebusd über `ebusctl info` (`signal: acquired`).
 2. **`/status`** der Web-Seite (200/503).
-3. **`STATUS_TOPIC`** (JSON): `gesund`, `ungesund_s`, `ebusd.signal`, `ebusd.reconnects`, `frisch`/`gesamt`,
-   `haengend`, `fehler` je Art, `arbitrierung_verloren`, `lesedauer_ms` (Median/p95), `aeltester`, `laufzeit_s`.
+3. **`STATUS_TOPIC`** (JSON): `gesund`, `ungesund_grund`, `ungesund_s`, `ebusd.signal`, `ebusd.reconnects`,
+   `frisch`/`gesamt`, `haengend`, `erneut_lesen` (Antworten `continue`), `warten_auf_wiederholung`, `fehler` je Art, `arbitrierung_verloren`, `lesedauer_ms` (Median/p95), `aeltester`, `laufzeit_s`.
 4. **Uptime Kuma** (optional, `KUMA_PUSH_URL`): Push alle 30 s mit `up`/`down`, Text „frisch/gesamt, Signal“ und
    der Lesedauer als Ping.
 
@@ -381,6 +390,7 @@ Acceptance after start: the web page shows every value fresh, `ebus2mqtt/status`
 | `WEB_PORT` | `8097` | web page; empty = off |
 | `KUMA_PUSH_URL` | – | push URL of an Uptime Kuma monitor (contains the token: secret) |
 | `UNGESUND_ENDE_S` | `600` | exit (code 1) after this many seconds of continuous ill health; `0` = never |
+| `HAENGEND_ANTEIL` | `0.2` | unhealthy when more than this share of the values read so far is stale (older than 3 × `iv`) |
 | `HERZ_S` | `30` | interval of status, availability, healthcheck file and Kuma push |
 | `LOG_LEVEL` | `INFO` | Python logging |
 
@@ -410,7 +420,11 @@ a test checks that both are in sync).
 | boiler broadcast | `f1 fe 50 0a` (every 30 s) | burner phase, flame, gas valve, pump, demand |
 
 The register check byte is CRC-8 with polynomial 0x5C over the address bytes (see aghulas under Credits).
-Burner counters: starts i42 ×1000, operating hours i43 ×100 h, time since service i45 ×10 h.
+Burner counters: starts i42 ×1000, operating hours i43 ×100 h, time since service i45 ×10 h. Use the entities
+`I42-Brennerstarts` and `I43-Betriebsstunden-h` (i43 ×100 confirmed on a WTC-25-A against burner run time; i42
+×1000 per manual p. 53). `I42-Schaltspiele-roh`/`I43-Betriebsstunden-roh` carry the raw values.
+`I42-Schaltspielzahl-Brenner`/`I43-Betriebsstunden-Brenner` compute like the WCM-COM (low byte ×1000 only, wrong for
+i43) and remain for existing installations only: newly created they are disabled.
 
 <a id="en-poll"></a>
 ## Poll plan and bus load
@@ -424,8 +438,9 @@ Burner counters: starts i42 ×1000, operating hours i43 ×100 h, time since serv
 | `display`, EEPROM | 900 s | remaining installer parameters |
 | `kandidat` | 900 s | raw values of unassigned slots (research only, no entity) |
 
-Due values go into a queue (shortest interval first) and are read at no more than `LESEN_PRO_S` per second: no
-bursts, live values first. Every Home Assistant value arrives more often than its `expire_after` (1200 s). With
+Due values go into a queue (by deadline = due + interval, so live values first without starving long intervals) and
+are read at no more than `LESEN_PRO_S` per second: no bursts. A failed read (bus error, ebusd gone, answer
+`continue`, unreadable value) is retried after 15 s, then twice as late each time, at most one interval. Every Home Assistant value arrives more often than its `expire_after` (1200 s). With
 these intervals the bridge makes about 1170 bus reads per hour. Every own set reads the value back at once, so
 settings need not be polled often. `ebusctl info` shows the bus load (`symbol rate`, symbols per second; the bus
 carries about 240 at 2400 baud).
@@ -475,13 +490,15 @@ Sent via ebusd `hex`.
 <a id="en-health"></a>
 ## Health and monitoring
 
-The bridge is *healthy* while ebusd reports `signal: acquired` and a read succeeded within the last 120 s. Health is
+The bridge is *healthy* while ebusd reports `signal: acquired`, a read succeeded within the last 120 s and no more
+than `HAENGEND_ANTEIL` (20 %) of the values read since start are stale (older than 3 × `iv`). A value the boiler never
+delivers does not count. A stale value is re-read at once. `ungesund_grund` gives the reason. Health is
 visible in four places:
 
 1. **Docker healthcheck**: the bridge via its heartbeat file, ebusd via `ebusctl info` (`signal: acquired`).
 2. **`/status`** of the web page (200/503).
-3. **`STATUS_TOPIC`** (JSON): `gesund`, `ungesund_s`, `ebusd.signal`, `ebusd.reconnects`, `frisch`/`gesamt`,
-   `haengend`, `fehler` per kind, `arbitrierung_verloren`, `lesedauer_ms` (median/p95), `aeltester`, `laufzeit_s`.
+3. **`STATUS_TOPIC`** (JSON): `gesund`, `ungesund_grund`, `ungesund_s`, `ebusd.signal`, `ebusd.reconnects`,
+   `frisch`/`gesamt`, `haengend`, `erneut_lesen` (answers `continue`), `warten_auf_wiederholung`, `fehler` per kind, `arbitrierung_verloren`, `lesedauer_ms` (median/p95), `aeltester`, `laufzeit_s`.
 4. **Uptime Kuma** (optional, `KUMA_PUSH_URL`): push every 30 s with `up`/`down`, the text "fresh/total, signal"
    and the read latency as ping.
 
